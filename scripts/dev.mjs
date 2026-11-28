@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 process.env.LOCAL_BLOB_DIR ||= path.resolve('private/blob');
 process.env.APP_KEY ||= 'dev';
-const routes = { store: await import('../api/store.js'), codings: await import('../api/codings.js'), img: await import('../api/img.js'), upload: await import('../api/upload.js') };
+const routes = { store: await import('../api/store.js'), codings: await import('../api/codings.js'), img: await import('../api/img.js'), upload: await import('../api/upload.js'), batch: await import('../api/batch.js') };
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.txt': 'text/plain' };
 http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');

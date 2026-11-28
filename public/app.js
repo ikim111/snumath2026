@@ -179,10 +179,97 @@ async function api(path, opts = {}) {
   if (res.status === 401) { showGate(); throw new Error('키 오류'); }
   const body = await res.json().catch(() => ({}));
   if (!res.ok && res.status !== 409) throw new Error(body.error || res.statusText);
+  if (opts.method === 'PUT' && path.startsWith('/api/codings')) { const b = new URL(path, location.href).searchParams.get('book'); ckStale('p:' + b); ckStale('a:' + b + '|'); ckStale('m:' + b + '|'); }
   return { status: res.status, ...body };
 }
-const getStore = (f) => api('/api/store?f=' + encodeURIComponent(f));
-const putStore = (f, data, etag) => api('/api/store?f=' + encodeURIComponent(f), { method: 'PUT', body: JSON.stringify({ data, etag }) });
+// ───────── (11/28) 브라우저에서 기억하기 + 묶음 요청: Vercel 서버 사용량 줄이기 ─────────
+// 받은 파일·비교 자료·진행률을 기억해 두고, 30초 안에 다시 그릴 때는 서버에 묻지 않음.
+// 30초가 지나면 같은 순간에 필요한 것을 한 번의 요청(/api/batch)으로 모아 '버전이 같은지'만 묻고, 바뀐 것만 받음.
+// 내 코딩(mine)은 늘 서버 버전과 비교함. 내가 저장하면 그 파일은 저장한 내용으로 바로 바꿈.
+const CK = new Map(); // 키 → { v: 내용, et: 버전(없는 파일 '-'), t: 마지막으로 서버와 맞춘 시각 }
+const CK_AGE = 30e3;
+const ckUrl = (k) => '/__c/' + encodeURIComponent(k);
+let ckCache = null;
+const ckOpen = async () => { if (ckCache === null) { try { ckCache = await caches.open('snu-data-v1'); } catch { ckCache = false; } } return ckCache; };
+async function ckLoad(k) { // 메모리에 없으면 브라우저 저장소에서(새로고침해도 다시 받지 않게). 꺼낸 것은 서버와 다시 맞춰야 함(t=0)
+  if (CK.has(k)) return CK.get(k);
+  try { const c = await ckOpen(); const r = c && await c.match(ckUrl(k)); if (r && !CK.has(k)) { const e = await r.json(); CK.set(k, { v: e.v, et: e.et, t: 0 }); } } catch {}
+  return CK.get(k) || null;
+}
+function ckSet(k, v, et) {
+  const e = { v, et, t: Date.now() }; CK.set(k, e);
+  ckOpen().then((c) => c && c.put(ckUrl(k), new Response(JSON.stringify({ v, et })))).catch(() => {});
+  return e;
+}
+const ckStale = (pre) => { for (const [k, e] of CK) if (k.startsWith(pre)) e.t = 0; };
+const ckClone = (v) => (v == null ? v : structuredClone(v));
+let BQ = null;
+function bq(kind, id, maxAge = CK_AGE) {
+  const k = kind + ':' + id, e = CK.get(k);
+  if (e && Date.now() - e.t < maxAge) return Promise.resolve(e);
+  if (!BQ) { BQ = new Map(); setTimeout(bflush, 0); } // 같은 순간에 부른 것을 한 요청으로 모음
+  let q = BQ.get(k); if (!q) BQ.set(k, q = { kind, id, ws: [] });
+  return new Promise((res, rej) => q.ws.push([res, rej]));
+}
+async function bflush() {
+  const Q = BQ; BQ = null;
+  await Promise.all([...Q.keys()].map(ckLoad));
+  let todo = [...Q.keys()];
+  const done = (k, e) => { Q.get(k).ws.forEach(([res]) => res(e)); };
+  try {
+    for (let round = 0; todo.length && round < 20; round++) {
+      const firstA = todo.find((k) => Q.get(k).kind === 'a');
+      const who = firstA ? Q.get(firstA).id.split('|')[1] : '';
+      const body = { store: {}, all: {}, prog: {}, mines: [], who }, sent = [], mk = [];
+      for (const k of todo) {
+        const q = Q.get(k), e = CK.get(k), have = (e && e.et) || '';
+        if (q.kind === 's') body.store[q.id] = have;
+        else if (q.kind === 'p') body.prog[q.id] = have;
+        else if (q.kind === 'a') { const [b, w] = q.id.split('|'); if (w !== who) continue; body.all[b] = have; }
+        else if (q.kind === 'm') { const [book, coder] = q.id.split('|'); body.mines.push({ book, coder, etag: have }); mk.push(k); }
+        sent.push(k);
+      }
+      const r = await api('/api/batch', { method: 'POST', body: JSON.stringify(body) });
+      const next = todo.filter((k) => !sent.includes(k));
+      for (const k of sent) {
+        const q = Q.get(k);
+        let x;
+        if (q.kind === 's') x = (r.store || {})[q.id];
+        else if (q.kind === 'p') x = (r.prog || {})[q.id];
+        else if (q.kind === 'a') x = (r.all || {})[q.id.split('|')[0]];
+        else x = (r.mines || [])[mk.indexOf(k)];
+        if (!x) { Q.get(k).ws.forEach(([, rej]) => rej(new Error('불러오기 실패'))); continue; }
+        if (x.later) { next.push(k); continue; }
+        if (x.same) { const e = CK.get(k); e.t = Date.now(); done(k, e); continue; }
+        if (q.kind === 's' || q.kind === 'm') done(k, ckSet(k, x.data, x.etag || '-'));
+        else if (q.kind === 'a') done(k, ckSet(k, x.r, x.key));
+        else done(k, ckSet(k, x.out, x.key));
+      }
+      todo = next;
+    }
+    if (todo.length) throw new Error('불러오기 실패');
+  } catch (err) { todo.forEach((k) => Q.get(k).ws.forEach(([, rej]) => rej(err))); }
+}
+const etOf = (e) => (e.et === '-' ? null : e.et);
+// 예전 getStore와 같은 모양 { data, etag }. 돌려준 내용은 복사본이라 고쳐도 기억된 것은 그대로
+const getStore = async (f, maxAge) => { const e = await bq('s', f, maxAge); return { data: ckClone(e.v), etag: etOf(e) }; };
+// 비교용 세 명 코딩(서버가 공개 여부를 판단). who: 비교할 사람만 고른 경우
+const getAllC = async (book, who = (cmpWho().length < S.cfg.coders.length ? cmpWho().join(',') : '')) => ckClone((await bq('a', book + '|' + who)).v);
+const getProg = async (book) => ckClone((await bq('p', book)).v);
+// 내 코딩: 기본은 늘 서버 버전과 비교(maxAge 0)
+const getMine = async (book, coder, maxAge = 0) => { const e = await bq('m', book + '|' + coder, maxAge); return { data: ckClone(e.v), etag: etOf(e) }; };
+const putStore = async (f, data, etag) => {
+  const body = JSON.stringify({ data, etag });
+  const k = 's:' + f, prev = CK.get(k);
+  ckSet(k, JSON.parse(body).data, prev ? prev.et : '-'); // 저장하는 동안 다시 그려도 방금 고친 내용이 보이게
+  try {
+    const r = await api('/api/store?f=' + encodeURIComponent(f), { method: 'PUT', body });
+    if (r.ok) ckSet(k, JSON.parse(body).data, r.etag);
+    else if (r.current) ckSet(k, r.current.data, r.current.etag || '-');
+    else CK.delete(k);
+    return r;
+  } catch (e) { CK.delete(k); throw e; }
+};
 
 async function pageImage(bookId, file) {
   const p = `books/${bookId}/pages/${file}`;
@@ -357,7 +444,7 @@ async function init() {
   ls.set('appkey', S.key);
 
   saveState('불러오는 중…');
-  const c = await getStore('config/app.json');
+  const c = await getStore('config/app.json', 0);
   let needV2 = false;
   const raw = c.data || {}; // 저장된 값 그대로 (기본값과 섞기 전)
   if (c.data) {
@@ -419,7 +506,7 @@ async function seedCurriculum() {
     if (S.cfg.books.includes(id)) continue;
     try {
       const { meta, units } = await (await fetch(`/curriculum_${period}.json`)).json();
-      const cur = await getStore(`books/${id}/meta.json`);
+      const cur = await getStore(`books/${id}/meta.json`, 0);
       if (!cur.data) {
         await putStore(`books/${id}/meta.json`, meta, null);
         await putStore(`books/${id}/units.json`, { units }, null);
@@ -452,7 +539,7 @@ async function loadProgress(force = false) {
   S.progT = Date.now();
   await Promise.all(S.cfg.books.map(async (id) => {
     try {
-      const [u, p] = await Promise.all([getStore(`books/${id}/units.json`), api(`/api/codings?book=${encodeURIComponent(id)}&progress=1`)]);
+      const [u, p] = await Promise.all([getStore(`books/${id}/units.json`), getProg(id)]);
       const units = (u.data && u.data.units) || [];
       const req = units.filter(isRequired), reqIds = new Set(req.map((x) => x.id));
       const by = {};
@@ -532,12 +619,13 @@ async function selectBook(id) {
   $('#bookSel').value = id || '';
   $('#who').classList.toggle('hidden', !!S.coder);
   S.units = []; S.unitsEtag = null; S.dirty.clear(); S.deleted.clear();
+  const uP = id ? getStore(`books/${id}/units.json`) : null, mP = loadMine(); // 박스·내 코딩·비교 자료를 한 요청으로
   if (id) {
-    const u = await getStore(`books/${id}/units.json`);
+    const u = await uP;
     S.units = (u.data && u.data.units) || []; S.unitsEtag = u.etag;
     sortUnits();
   }
-  await loadMine();
+  await mP;
   const p = Number(ls.get('page:' + id)); if (p && S.metas[id] && p < S.metas[id].pages.length) S.page = p;
   renderAll();
   if ($('#tab-results').classList.contains('on')) renderResults();
@@ -558,14 +646,15 @@ async function prefetchPages(id) {
 async function loadMine() {
   S.mine = { done: false, items: {} }; S.mineEtag = null;
   if (!S.book || !S.coder) return;
-  const r = await api(`/api/codings?book=${encodeURIComponent(S.book)}&coder=${encodeURIComponent(S.coder)}`);
+  const book = S.book, aP = getAllC(book, '').catch(() => null); // 내 코딩과 비교 자료를 한 요청으로
+  const r = await getMine(book, S.coder);
   if (r.data) { S.mine = { done: false, items: {}, ...r.data }; S.mineEtag = r.etag; if (!(S.mine.doneV >= 2)) S.mine.done = false; } // 11/10: 4×3 기준으로 바꾸면서 예전 '완료'는 모두 해제(각자 다시 누름)
   S.mineSig = S.book + '|' + S.coder + '|' + JSON.stringify([S.mine.done, S.mine.items]);
   // 비교가 열린 목록이면 다른 두 사람 코딩을 받아 둠(세 명 불일치 표시용)
   S.others = null;
   try {
-    const a = await api(`/api/codings?book=${encodeURIComponent(S.book)}&all=1`);
-    if (a.opened && a.data) S.others = Object.fromEntries(Object.entries(a.data).filter(([c]) => c !== S.coder).map(([c, d]) => [c, (d && d.items) || {}]));
+    const a = await aP;
+    if (a && a.opened && a.data) S.others = Object.fromEntries(Object.entries(a.data).filter(([c]) => c !== S.coder).map(([c, d]) => [c, (d && d.items) || {}]));
   } catch {}
 }
 // 세 명 코딩 비교: 교육과정·미래엔만. 다른 부분('코드'·'소양')을 돌려줌.
@@ -1089,7 +1178,7 @@ async function saveMine(retry = true) {
   const data = { ...S.mine, framework: S.cfg.activeFramework, coder: S.coder, updated: Date.now() };
   try {
     const r = await api(`/api/codings?book=${encodeURIComponent(S.book)}&coder=${encodeURIComponent(S.coder)}`, { method: 'PUT', body: JSON.stringify({ data, etag: S.mineEtag }) });
-    if (r.ok) { S.mineEtag = r.etag; S.mineSig = sig; saveState('저장됨 ' + new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })); return; }
+    if (r.ok) { S.mineEtag = r.etag; S.mineSig = sig; ckSet('m:' + S.book + '|' + S.coder, JSON.parse(JSON.stringify(data)), r.etag); saveState('저장됨 ' + new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })); return; }
     // 다른 탭에서 저장한 경우: 항목별로 최근 것 우선 병합
     if (retry && r.current) {
       const other = (r.current.data && r.current.data.items) || {};
@@ -1459,7 +1548,7 @@ async function renderOverview() {
   if (!fresh) {
     await Promise.all(S.cfg.books.map(async (id) => {
       try {
-        const [u, r, f] = await Promise.all([getStore(`books/${id}/units.json`), api(`/api/codings?book=${encodeURIComponent(id)}&all=1${whoQ()}`), getStore(`final/${id}.json`)]);
+        const [u, r, f] = await Promise.all([getStore(`books/${id}/units.json`), getAllC(id), getStore(`final/${id}.json`)]);
         OV.cache[id] = { units: (u.data && u.data.units) || [], r, fin: (f.data && f.data.items) || {} };
       } catch {}
     }));
@@ -1592,7 +1681,7 @@ async function renderResults() {
   B.innerHTML = '<p class="hint">불러오는 중…</p>';
   const ORD = ['이성식', '조상연', '김형준'];
   const book = S.book, coders = [...S.cfg.coders].sort((x, y) => (ORD.indexOf(x) + 1 || 99) - (ORD.indexOf(y) + 1 || 99));
-  let r = null, F = null; try { [r, F] = await Promise.all([api(`/api/codings?book=${encodeURIComponent(book)}&all=1${whoQ()}`), getStore(`final/${book}_43.json`)]); } catch {}
+  let r = null, F = null; try { [r, F] = await Promise.all([getAllC(book), getStore(`final/${book}_43.json`)]); } catch {}
   if (book !== S.book) return;
   FIN43.book = book; FIN43.data = (F && F.data) || { au: {} }; FIN43.data.au ||= {}; FIN43.etag = F && F.etag;
   const opened = !!(r && r.opened);
@@ -1720,7 +1809,7 @@ async function renderResultsAll() {
     B.innerHTML = `<h2>최종 코드 정하기</h2>${rsModeBar()}<p class="hint">모든 목록을 불러오는 중…</p>`; bindModeBar(B);
     await Promise.all(S.cfg.books.map(async (id) => {
       try {
-        const [u, r, F] = await Promise.all([getStore(`books/${id}/units.json`), api(`/api/codings?book=${encodeURIComponent(id)}&all=1${whoQ()}`), getStore(`final/${id}_43.json`)]);
+        const [u, r, F] = await Promise.all([getStore(`books/${id}/units.json`), getAllC(id), getStore(`final/${id}_43.json`)]);
         RA.cache[id] = { units: (u.data && u.data.units) || [], r };
         const d = (F && F.data) || { au: {} }; d.au ||= {}; RA.fins[id] = { book: id, data: d, etag: F && F.etag };
       } catch {}
@@ -2127,7 +2216,7 @@ async function renderCompare() {
       cmpWho().forEach((c) => { r.data[c] ||= { items: {} }; Object.assign(r.data[c].items, (o.r.data[c] && o.r.data[c].items) || {}); });
     });
     G.open = open.length;
-  } else [r, finRes] = await Promise.all([api(`/api/codings?book=${encodeURIComponent(S.book)}&all=1${whoQ()}`), getStore(`final/${S.book}.json`)]);
+  } else { await flushSaves(); [r, finRes] = await Promise.all([getAllC(S.book), getStore(`final/${S.book}.json`)]); } // 기다리는 최종 저장을 먼저 끝내야 다시 그려도 방금 고친 것이 남음
   finalState = { data: finRes.data || { opened: false, items: {} }, etag: finRes.etag };
   const coders = cmpWho();
   const title = G ? `${G.name} (목록 ${G.open}개 합침)` : bookName(S.book);
@@ -2246,7 +2335,8 @@ async function renderStats() {
   ST.books ||= [...S.cfg.books];
   B.innerHTML = '<p class="hint">불러오는 중…</p>';
 
-  // 자료 모으기
+  // 자료 모으기 — 먼저 필요한 파일을 한 요청으로 모아 받아 둠(아래 하나씩 읽기는 기억된 것을 씀)
+  await Promise.all(ST.books.filter((id) => S.metas[id]).flatMap((id) => [getStore(`books/${id}/units.json`), ST.source === 'final' ? getStore(`final/${id}_43.json`) : S.coder && id !== S.book ? getMine(id, S.coder, CK_AGE) : null]).map((x) => x && x.catch(() => null)));
   const recs43 = [];
   for (const id of ST.books) {
     const m = S.metas[id]; if (!m) continue;
@@ -2262,7 +2352,7 @@ async function renderStats() {
       continue;
     }
     let items = {};
-    if (S.coder) items = id === S.book ? S.mine.items : ((await api(`/api/codings?book=${encodeURIComponent(id)}&coder=${encodeURIComponent(S.coder)}`)).data || {}).items || {};
+    if (S.coder) items = id === S.book ? S.mine.items : ((await getMine(id, S.coder, CK_AGE)).data || {}).items || {};
     // 분석 단위(11/10 결정): 교육과정은 원래 문장 하나, 교과서는 과제 번호 하나(괄호 앞이 같고 같은 쪽이나 바로 다음 쪽)
     const auOf = auMap(units, isCur(id), id);
     units.forEach((u) => {
@@ -2432,7 +2522,7 @@ function renderSettings() {
   });
   B.querySelectorAll('[data-bsave]').forEach((b) => b.onclick = async () => {
     const id = b.dataset.bsave;
-    const cur = await getStore(`books/${id}/meta.json`);
+    const cur = await getStore(`books/${id}/meta.json`, 0);
     const m = { ...(cur.data || {}) };
     B.querySelectorAll(`[data-bm="${id}"]`).forEach((el) => { m[el.dataset.k] = el.value.trim(); });
     const r = await putStore(`books/${id}/meta.json`, m, cur.etag);
@@ -2496,7 +2586,7 @@ async function uploadPackage(file, many = false) {
   const { meta, units } = JSON.parse(await bookFile.async('string'));
   const id = meta.id;
   if (!/^[\w-]+$/.test(id || '')) return toast('교과서 ID가 올바르지 않습니다');
-  const cur = await getStore(`books/${id}/units.json`);
+  const cur = await getStore(`books/${id}/units.json`, 0);
   let writeUnits = true;
   if (cur.data && (cur.data.units || []).length) {
     writeUnits = confirm(`${id}에는 이미 박스 ${cur.data.units.length}개가 있습니다.\n[확인] 묶음의 박스로 바꾸기 (조원이 추가한 박스·수정은 사라짐)\n[취소] 기존 박스 유지, 쪽 이미지와 정보만 올리기`);
@@ -2519,7 +2609,7 @@ async function uploadPackage(file, many = false) {
     if (!S.cfg.books.includes(id)) {
       // 여러 개를 한꺼번에 올릴 때 설정 저장이 충돌하면 최신 설정을 다시 읽어서 한 번 더 시도
       for (let k = 0; k < 3; k++) {
-        if (k) { const c = await getStore('config/app.json'); if (c.data) { S.cfg = { ...S.cfg, books: c.data.books }; S.cfgEtag = c.etag; } }
+        if (k) { const c = await getStore('config/app.json', 0); if (c.data) { S.cfg = { ...S.cfg, books: c.data.books }; S.cfgEtag = c.etag; } }
         if (S.cfg.books.includes(id)) break;
         const next = { ...S.cfg, books: [...S.cfg.books, id] };
         const r = await putStore('config/app.json', next, S.cfgEtag);

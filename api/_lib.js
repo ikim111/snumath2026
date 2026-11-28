@@ -146,3 +146,54 @@ export async function writeJSON(path, data, etag) {
 export async function readBody(req) {
   try { return await req.json(); } catch { return null; }
 }
+
+// ── (11/28) Vercel CPU 줄이기: 버전(etag)만 읽기, 파일을 풀지 않고 그대로 읽기, 묶음 요청용 공통 계산 ──
+// 여러 파일의 버전만 한 번에 읽음(내용은 안 읽음). 없는 파일은 '-'
+export async function stamps(paths) {
+  const out = {};
+  if (!paths.length) return out;
+  if (LOCAL) {
+    await Promise.all(paths.map(async (p) => { try { out[p] = etagOf(await fs.readFile(nodePath.join(LOCAL, p))); } catch { out[p] = '-'; } }));
+    return out;
+  }
+  const d = await db();
+  const snaps = await d.getAll(...paths.map((p) => d.collection('files').doc(docId(p))), { fieldMask: ['etag'] });
+  snaps.forEach((s, i) => { out[paths[i]] = s.exists ? (s.get('etag') || '').replace(/^W\//, '') || '-' : '-'; });
+  return out;
+}
+// JSON 파일을 글자 그대로 읽음(풀었다 다시 묶지 않음). 없으면 text 'null'
+export async function readRaw(path) {
+  if (CACHEABLE(path)) { const r = await readJSON(path); return { text: JSON.stringify(r.data), etag: r.etag }; }
+  if (LOCAL) { try { const buf = await fs.readFile(nodePath.join(LOCAL, path)); return { text: buf.toString('utf8'), etag: etagOf(buf) }; } catch { return { text: 'null', etag: null }; } }
+  const r = await fsGet(path);
+  return r ? { text: r.buf.toString('utf8'), etag: (r.etag || '').replace(/^W\//, '') } : { text: 'null', etag: null };
+}
+export const rawJSON = (r) => '{"data":' + r.text + ',"etag":' + JSON.stringify(r.etag) + '}';
+
+export async function coderList() {
+  const { data } = await readJSON('config/app.json');
+  return (data && data.coders) || [];
+}
+const isDoneV2 = (d) => !!(d && d.done && d.doneV >= 2);
+// 진행률: 코드 내용 없이 '다 한 단위 id'와 완료 여부만 (블라인드 유지)
+export function progOut(list, files) {
+  const out = {};
+  list.forEach((c, i) => {
+    const d = files[i] || {}, items = d.items || {};
+    out[c] = { done: isDoneV2(d), ids: Object.keys(items).filter((k) => { const it = items[k] || {}; return Array.isArray(it.cells) && it.cells.length > 0; }) };
+  });
+  return out;
+}
+// 비교용 전체 코딩: 세 명 모두 완료했거나 비교를 연 뒤에만 공개. who(2명 이상)가 모두 완료하면 그 사람들 것만
+export function allOut(list, files, fin, whoParam) {
+  const status = Object.fromEntries(list.map((c, i) => [c, isDoneV2(files[i])]));
+  const legacy = list.every((c, i) => files[i] && files[i].done); // 예전에 세 명 모두 완료해 이미 열린 비교는 그대로 열어 둠
+  const allOpen = Object.values(status).every(Boolean) || legacy || !!(fin && fin.opened);
+  const who = (whoParam || '').split(',').filter((c) => list.includes(c));
+  const sub = who.length >= 2 && who.length < list.length ? who : null;
+  const subOpen = !!sub && sub.every((c) => status[c]);
+  if (!allOpen && !subOpen) return { opened: false, status };
+  const show = allOpen ? list : sub;
+  const data = Object.fromEntries(show.map((c) => [c, files[list.indexOf(c)] || { items: {} }]));
+  return { opened: true, status, data, who: show };
+}
