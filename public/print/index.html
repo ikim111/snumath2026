@@ -1,0 +1,40 @@
+<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><meta name="robots" content="noindex"><meta name="viewport" content="width=device-width"><title>보고서 인쇄</title><style>
+@page{size:A4;margin:15mm 40mm 14mm 16mm}
+body{font:10pt/1.6 "Noto Serif KR","AppleMyungjo","Batang",serif;color:#000;margin:0 auto;max-width:150mm;padding:8mm 0}
+@media print{body{max-width:none;padding:0}.bar{display:none}}
+.bar{font:14px sans-serif;margin-bottom:12px;display:flex;gap:8px;flex-wrap:wrap}.bar button,.bar a{font:inherit;padding:6px 12px;border:1px solid #888;border-radius:6px;background:#fff;color:#000;text-decoration:none;cursor:pointer}
+.hd{font-size:9pt;color:#444;border-bottom:1px solid #999;padding-bottom:3pt;margin-bottom:10pt;display:flex;justify-content:space-between}
+h2{font-size:14pt;margin:0 0 6pt}h3{font-size:12pt;margin:8pt 0 6pt}
+.para{margin:0 0 8pt}.pclaim{font-weight:700;margin:0 0 2pt}
+.rl{display:inline-block;font-size:8pt;line-height:1.4;padding:0 3pt;border:1px solid #555;border-radius:2pt;vertical-align:1pt}.sent{display:block}
+.capbox{break-inside:avoid;margin:8pt 0}.capbox>.sent{font-weight:700;font-size:9.5pt;line-height:1.5}
+table{border-collapse:collapse;width:100%;font-size:8pt;line-height:1.4;break-inside:avoid}th,td{border:1px solid #555;padding:2pt 4pt;vertical-align:top;text-align:left}th{background:#eee;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+svg{width:100%;height:auto;--cds-text-primary:#000;--cds-text-secondary:#333;--cds-chart-axis:#666;--cds-chart-grid:#ccc;--cds-chart-muted:#999;--cds-chart-categorical-1:#000;--cds-chart-reference:#888;--cds-chart-reference-tint:#eee}
+.figsrc{font-size:8pt}ul.ls{font:16px/2 sans-serif}
+</style></head><body><div id="app" style="font:14px sans-serif">불러오는 중…</div><script>
+{
+const E=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const MAN=[{"id": "h-m7mzq8aj3yf.77", "t": "I. 서론", "f": "s00.bin"}, {"id": "h-m7mzq8aj3yf.239245", "t": "II-1. 통계적 문제해결 과정", "f": "s01.bin"}, {"id": "h-m7mzq8aj3yf.239260", "t": "II-2. 통계적 소양과 판단 요구 수준", "f": "s02.bin"}, {"id": "h-m7mzq8aj3yf.88885", "t": "II-3. 통계적 문제해결 단계와 판단 요구 수준을 교차한 분석의 이론적 근거", "f": "s03.bin"}, {"id": "h-m7mzq8aj3yf.90675", "t": "II-4. 교육과정과 교과서의 정합성", "f": "s04.bin"}, {"id": "h-m7mzq8aj3yf.14636", "t": "III-1. 연구 절차", "f": "s05.bin"}, {"id": "h-m7mzq8aj3yf.15476", "t": "III-2. 분석 대상과 분석 단위", "f": "s06.bin"}, {"id": "h-m7mzq8aj3yf.17160", "t": "III-3. 분석틀", "f": "s07.bin"}, {"id": "h-m7mzq8aj3yf.21975", "t": "III-4. 판정 규칙", "f": "s08.bin"}, {"id": "h-m7mzq8aj3yf.25214", "t": "III-5. 코딩 절차와 신뢰도", "f": "s09.bin"}, {"id": "h-m7mzq8aj3yf.26590", "t": "III-6. 분석 방법", "f": "s10.bin"}, {"id": "h-m7mzq8aj3yf.28946", "t": "IV-1. 교육과정에서 단계와 수준의 강조", "f": "s11.bin"}, {"id": "h-m7mzq8aj3yf.30923", "t": "IV-2. 교과서 과제에서 단계와 수준의 구현", "f": "s12.bin"}, {"id": "h-m7mzq8aj3yf.36274", "t": "IV-3. 교육과정과 교과서의 정합성", "f": "s13.bin"}, {"id": "h-m7mzq8aj3yf.226798", "t": "V-1. 논의", "f": "s14.bin"}, {"id": "h-m7mzq8aj3yf.231656", "t": "V-2. 결론", "f": "s15.bin"}, {"id": "h-m7mzq8aj3yf.231888", "t": "V-3. 제언", "f": "s16.bin"}, {"id": "h-m7mzq8aj3yf.97910", "t": "V-4. 한계와 후속 연구", "f": "s17.bin"}];
+async function load(f){const r=await fetch(f,{cache:'no-store'});if(!r.ok)throw new Error('아직 올리지 않은 절이에요');const st=(await r.blob()).stream().pipeThrough(new DecompressionStream('gzip'));return JSON.parse(await new Response(st).text())}
+function pages(d){const ps=[];let pg=null,chap='',pend=false,pn=0;
+ for(const p of d){
+  if(p.h){const tag=p.h===1?'h2':'h3';const hh=`<${tag}>${E(p.t)}</${tag}>`;pn=0;
+   if(p.h===1){chap=p.t;pg={id:'h-'+p.id,title:chap,els:[hh]};ps.push(pg);pend=true;continue}
+   if(pg&&pend){pg.id='h-'+p.id;pg.title=chap.split('.')[0]+'-'+p.t;pg.els.push(hh)}else{pg={id:'h-'+p.id,title:chap.split('.')[0]+'-'+p.t,els:[hh]};ps.push(pg)}
+   pend=false;continue}
+  if(!pg){pg={id:'top',title:'처음',els:[]};ps.push(pg)}pend=false;
+  if(p.cap){let b='';if(p.tbl)b='<table>'+p.tbl.map(r=>'<tr>'+r.map(c=>`<${c.h?'th':'td'}>${E(c.t).replace(/\n/g,'<br>')}</${c.h?'th':'td'}>`).join('')+'</tr>').join('')+'</table>';
+   else if(p.svg)b=`<div class="fig">${p.svg}</div><div class="figsrc">${E(p.src||'')}</div>`;
+   pg.els.push(`<section class="para capbox"><div class="sent">${E(p.s[0])}</div>${b}</section>`);continue}
+  pn++;const r=p.r||[];
+  pg.els.push(`<section class="para">${p.c?`<div class="pclaim">[${pn}문단] ${E(p.c)}</div>`:''}${p.s.map((s,i)=>`<div class="sent">${r[i]?`<span class="rl">${E(r[i])}</span> `:''}${E(s)}</div>`).join('')}</section>`)}
+ return ps}
+(async()=>{const app=document.getElementById('app');
+ try{const id=new URLSearchParams(location.search).get('p');const i=MAN.findIndex(x=>x.id===id);
+  if(i<0){app.innerHTML='<h1 style="font:700 20px sans-serif">보고서 인쇄용 (절별)</h1><ul class="ls">'+MAN.map(x=>`<li><a href="?p=${encodeURIComponent(x.id)}">${E(x.t)}</a></li>`).join('')+'</ul>';return}
+  const p=pages(await load(MAN[i].f))[0];document.title=MAN[i].t;app.removeAttribute('style');
+  app.innerHTML=`<div class="bar"><button id="pr">인쇄</button>${i>0?`<a href="?p=${encodeURIComponent(MAN[i-1].id)}">← 이전 절</a>`:''}${i<MAN.length-1?`<a href="?p=${encodeURIComponent(MAN[i+1].id)}">다음 절 →</a>`:''}<a href="index.html">목록</a></div><div class="hd"><span>${E(MAN[i].t)}</span><span>${new Date().toLocaleDateString('ko-KR')}</span></div>`+p.els.join('');
+  document.getElementById('pr').onclick=()=>print();setTimeout(()=>print(),500)}
+ catch(e){app.textContent='불러오지 못했어요: '+e.message}})();
+}
+</script></body></html>
